@@ -1,0 +1,6 @@
+{
+  "name": "Vitalis Health",
+  "description": "Hospital management and patient registration portal with Supabase PostgreSQL backend, secure authentication, user profile management, and conflict-free appointment scheduling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
