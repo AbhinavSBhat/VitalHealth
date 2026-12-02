@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   CLINIC_SLOTS,
@@ -41,44 +42,72 @@ interface DbUserRow {
   active: number | boolean;
 }
 
-const supabaseUrl = process.env.SUPABASE_URL?.trim() || '';
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
-const supabaseAnonKey = process.env.SUPABASE_ANON_KEY?.trim() || '';
+const supabaseUrl =
+  process.env.SUPABASE_URL?.trim() ||
+  process.env.VITE_SUPABASE_URL?.trim() ||
+  process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+  '';
+const supabaseServiceKey =
+  process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+  process.env.SUPABASE_KEY?.trim() ||
+  '';
+const supabaseAnonKey =
+  process.env.SUPABASE_ANON_KEY?.trim() ||
+  process.env.VITE_SUPABASE_ANON_KEY?.trim() ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
+  '';
 
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseServiceKey);
+export const isSupabaseConfigured = Boolean(supabaseUrl && (supabaseServiceKey || supabaseAnonKey));
 
 let supabaseAdmin: SupabaseClient | null = null;
-let supabasePublic: SupabaseClient | null = null;
 
 function getSupabaseAdmin(): SupabaseClient {
   if (!supabaseAdmin) {
-    supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
+    supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey || supabaseAnonKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
   }
   return supabaseAdmin;
 }
 
-function getSupabasePublic(): SupabaseClient | null {
-  if (!supabaseUrl || !supabaseAnonKey) return null;
-  if (!supabasePublic) {
-    supabasePublic = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
-  }
-  return supabasePublic;
+function createSupabaseAuthClient(): SupabaseClient {
+  return createClient(supabaseUrl, supabaseAnonKey || supabaseServiceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
 }
+
+function isMissingTableError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const code = err.code || '';
+  const msg = (err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('could not find the table') ||
+    msg.includes('does not exist')
+  );
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 let sqliteDb: DatabaseSync | null = null;
 
-function getSqlite(): DatabaseSync {
+async function getSqlite(): Promise<DatabaseSync> {
   if (sqliteDb) return sqliteDb;
-  const dataDir = path.resolve(process.cwd(), 'data');
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
+  const { DatabaseSync: SqliteDb } = await import('node:sqlite');
+  let dataDir = path.resolve(process.cwd(), 'data');
+  try {
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+  } catch {
+    dataDir = path.join(os.tmpdir(), 'vitalis-data');
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
   }
   const dbPath = path.join(dataDir, 'vitalis.db');
-  const db = new DatabaseSync(dbPath);
+  const db = new SqliteDb(dbPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
 
@@ -359,7 +388,7 @@ export async function addAuditLog(role: string, who: string, action: string, det
     return;
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   db.prepare(`
     INSERT INTO vitalis_audit_logs (id, ts, actor_role, actor_name, action, details)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -379,9 +408,95 @@ export async function isAdminClaimed(): Promise<boolean> {
       .limit(1);
     return Boolean(data && data.length > 0);
   }
-  const db = getSqlite();
+  const db = await getSqlite();
   const row = db.prepare('SELECT id FROM vitalis_users WHERE role = ? LIMIT 1').get('ADMIN') as { id: string } | undefined;
   return Boolean(row);
+}
+
+async function seedSupabaseIfEmpty(sb: SupabaseClient): Promise<string | null> {
+  const { error: userErr } = await sb.from('vitalis_users').upsert(
+    [
+      {
+        id: '00000000-0000-0000-0000-000000000101',
+        username: 'dr.sharma@vitalis.org',
+        email: 'dr.sharma@vitalis.org',
+        role: 'DOCTOR',
+        name: 'Dr. Ananya Sharma, MD',
+        doc_code: 'DOC-101',
+        spec: 'Cardiology',
+        exp: '14 years',
+        fee: 800,
+        active: true,
+      },
+      {
+        id: '00000000-0000-0000-0000-000000000102',
+        username: 'dr.menon@vitalis.org',
+        email: 'dr.menon@vitalis.org',
+        role: 'DOCTOR',
+        name: 'Dr. Rohan Menon, MS',
+        doc_code: 'DOC-102',
+        spec: 'Neurology',
+        exp: '11 years',
+        fee: 950,
+        active: true,
+      },
+      {
+        id: '00000000-0000-0000-0000-000000000103',
+        username: 'dr.kapoor@vitalis.org',
+        email: 'dr.kapoor@vitalis.org',
+        role: 'DOCTOR',
+        name: 'Dr. Meera Kapoor, DNB',
+        doc_code: 'DOC-103',
+        spec: 'Orthopedics',
+        exp: '9 years',
+        fee: 700,
+        active: true,
+      },
+    ],
+    { onConflict: 'username', ignoreDuplicates: true },
+  );
+  if (userErr) {
+    console.error('Supabase seed vitalis_users error:', userErr.code, userErr.message);
+    return userErr.message;
+  }
+
+  const { error: patErr } = await sb.from('vitalis_patients').upsert(
+    [
+      {
+        pid: 'PAT-2026-001',
+        name: 'Arjun Verma',
+        dob: '1988-04-12',
+        age: 38,
+        gender: 'Male',
+        blood_group: 'O+',
+        phone: '+91 98450 11223',
+        email: 'arjun.verma@gmail.com',
+        emergency_contact: 'Kavita Verma (+91 98450 99881)',
+        address: '12th Main, HAL 2nd Stage, Bengaluru',
+        medical_history: 'Mild hypertension, lifestyle managed. No known drug allergies.',
+        registered_on: isoDateOffset(-12),
+      },
+      {
+        pid: 'PAT-2026-002',
+        name: 'Sneha Kulkarni',
+        dob: '1997-08-21',
+        age: 29,
+        gender: 'Female',
+        blood_group: 'A+',
+        phone: '+91 98450 44556',
+        email: 'sneha.kulkarni@gmail.com',
+        emergency_contact: 'Ramesh Kulkarni (+91 98450 44500)',
+        address: 'Indiranagar 100ft Road, Bengaluru',
+        medical_history: 'Seasonal allergic rhinitis. Penicillin sensitivity.',
+        registered_on: isoDateOffset(-5),
+      },
+    ],
+    { onConflict: 'pid', ignoreDuplicates: true },
+  );
+  if (patErr) {
+    console.error('Supabase seed vitalis_patients error:', patErr.code, patErr.message);
+  }
+  return null;
 }
 
 export async function getPublicSummary(): Promise<PublicSummary> {
@@ -389,14 +504,81 @@ export async function getPublicSummary(): Promise<PublicSummary> {
 
   if (isSupabaseConfigured) {
     const sb = getSupabaseAdmin();
-    const [{ data: docs }, { count: patientCount }] = await Promise.all([
-      sb
+    let { data: docs, error: docsErr } = await sb
+      .from('vitalis_users')
+      .select('id, username, email, role, name, doc_code, pid, spec, exp, fee, active')
+      .eq('role', 'DOCTOR')
+      .eq('active', true);
+
+    if (docsErr) {
+      console.error('Supabase vitalis_users query error:', docsErr.code, docsErr.message);
+    }
+
+    if (isMissingTableError(docsErr)) {
+      return {
+        doctors: [],
+        departments: DEPARTMENTS,
+        slots: CLINIC_SLOTS,
+        stats: {
+          registeredPatients: 0,
+          specialistsCount: 0,
+          dailySlotsCount: CLINIC_SLOTS.length,
+        },
+        adminClaimed,
+        supabaseSchemaMissing: true,
+      };
+    }
+
+    if (docsErr) {
+      return {
+        doctors: [],
+        departments: DEPARTMENTS,
+        slots: CLINIC_SLOTS,
+        stats: {
+          registeredPatients: 0,
+          specialistsCount: 0,
+          dailySlotsCount: CLINIC_SLOTS.length,
+        },
+        adminClaimed,
+        supabaseSchemaMissing: false,
+        supabaseErrorHint: docsErr.message || 'Unable to query Supabase database.',
+      };
+    }
+
+    if (!docs || docs.length === 0) {
+      const seedErr = await seedSupabaseIfEmpty(sb);
+      if (seedErr) {
+        const isRls = seedErr.toLowerCase().includes('row-level security');
+        const hint = isRls
+          ? !supabaseServiceKey
+            ? 'SUPABASE_SERVICE_ROLE_KEY is not set in Secrets. Add your Supabase service_role secret key from Project Settings → API.'
+            : 'The key in SUPABASE_SERVICE_ROLE_KEY is restricted by Row-Level Security (it looks like an anon/publishable key). Replace it in Secrets with your Supabase service_role (secret) key from Project Settings → API.'
+          : seedErr;
+        return {
+          doctors: [],
+          departments: DEPARTMENTS,
+          slots: CLINIC_SLOTS,
+          stats: {
+            registeredPatients: 0,
+            specialistsCount: 0,
+            dailySlotsCount: CLINIC_SLOTS.length,
+          },
+          adminClaimed,
+          supabaseSchemaMissing: false,
+          supabaseErrorHint: hint,
+        };
+      }
+      const retry = await sb
         .from('vitalis_users')
         .select('id, username, email, role, name, doc_code, pid, spec, exp, fee, active')
         .eq('role', 'DOCTOR')
-        .eq('active', true),
-      sb.from('vitalis_patients').select('pid', { count: 'exact', head: true }),
-    ]);
+        .eq('active', true);
+      docs = retry.data;
+    }
+
+    const { count: patientCount } = await sb
+      .from('vitalis_patients')
+      .select('pid', { count: 'exact', head: true });
 
     const doctors = (docs || []).map((d) => mapUserRow(d as DbUserRow));
     return {
@@ -409,10 +591,11 @@ export async function getPublicSummary(): Promise<PublicSummary> {
         dailySlotsCount: CLINIC_SLOTS.length,
       },
       adminClaimed,
+      supabaseSchemaMissing: false,
     };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   const docs = db
     .prepare('SELECT id, username, email, role, name, doc_code, pid, spec, exp, fee, active FROM vitalis_users WHERE role = ? AND active = 1')
     .all('DOCTOR') as unknown as DbUserRow[];
@@ -433,18 +616,34 @@ export async function getPublicSummary(): Promise<PublicSummary> {
 }
 
 export async function findUserById(userId: string): Promise<UserAccount | null> {
+  if (userId === 'U-ENV-ADMIN') {
+    return {
+      id: 'U-ENV-ADMIN',
+      username: 'admin',
+      email: 'admin@vitalis.org',
+      role: 'ADMIN',
+      name: 'System Administrator',
+      active: true,
+    };
+  }
+
   if (isSupabaseConfigured) {
+    if (!UUID_RE.test(userId)) return null;
     const sb = getSupabaseAdmin();
-    const { data } = await sb
+    const { data: byId } = await sb
       .from('vitalis_users')
       .select('id, auth_uid, username, email, role, name, doc_code, pid, spec, exp, fee, active')
-      .or(`id.eq.${userId},auth_uid.eq.${userId}`)
-      .limit(1)
+      .eq('id', userId)
       .maybeSingle();
-    if (!data) return null;
-    return mapUserRow(data as DbUserRow);
+    if (byId) return mapUserRow(byId as DbUserRow);
+    const { data: byAuth } = await sb
+      .from('vitalis_users')
+      .select('id, auth_uid, username, email, role, name, doc_code, pid, spec, exp, fee, active')
+      .eq('auth_uid', userId)
+      .maybeSingle();
+    return byAuth ? mapUserRow(byAuth as DbUserRow) : null;
   }
-  const db = getSqlite();
+  const db = await getSqlite();
   const row = db
     .prepare('SELECT id, username, email, role, name, doc_code, pid, spec, exp, fee, active FROM vitalis_users WHERE id = ?')
     .get(userId) as unknown as DbUserRow | undefined;
@@ -455,19 +654,17 @@ export async function verifyBearerToken(token: string): Promise<UserAccount | nu
   if (!token) return null;
 
   if (isSupabaseConfigured) {
-    const sbPublic = getSupabasePublic();
-    if (sbPublic) {
-      const { data, error } = await sbPublic.auth.getUser(token);
-      if (!error && data.user) {
-        const sb = getSupabaseAdmin();
-        const { data: userRow } = await sb
-          .from('vitalis_users')
-          .select('id, auth_uid, username, email, role, name, doc_code, pid, spec, exp, fee, active')
-          .eq('auth_uid', data.user.id)
-          .maybeSingle();
-        if (userRow && userRow.active) {
-          return mapUserRow(userRow as DbUserRow);
-        }
+    const sbAuth = createSupabaseAuthClient();
+    const { data, error } = await sbAuth.auth.getUser(token);
+    if (!error && data.user) {
+      const sb = getSupabaseAdmin();
+      const { data: userRow } = await sb
+        .from('vitalis_users')
+        .select('id, auth_uid, username, email, role, name, doc_code, pid, spec, exp, fee, active')
+        .eq('auth_uid', data.user.id)
+        .maybeSingle();
+      if (userRow && userRow.active) {
+        return mapUserRow(userRow as DbUserRow);
       }
     }
   }
@@ -500,7 +697,7 @@ export async function getPatientByPid(pid: string): Promise<PatientRecord | null
       registeredOn: data.registered_on,
     };
   }
-  const db = getSqlite();
+  const db = await getSqlite();
   const row = db.prepare('SELECT * FROM vitalis_patients WHERE pid = ?').get(pid) as Record<string, unknown> | undefined;
   if (!row) return null;
   return {
@@ -531,7 +728,7 @@ async function generateNextPid(): Promise<string> {
     }
     return `PAT-2026-${String(maxNum + 1).padStart(3, '0')}`;
   }
-  const db = getSqlite();
+  const db = await getSqlite();
   const rows = db.prepare('SELECT pid FROM vitalis_patients').all() as { pid: string }[];
   let maxNum = 0;
   for (const row of rows) {
@@ -563,11 +760,18 @@ export async function registerPatientSelf(
 
   if (isSupabaseConfigured) {
     const sb = getSupabaseAdmin();
-    const { data: existingPatient } = await sb
+    const { data: existingPatient, error: patCheckErr } = await sb
       .from('vitalis_patients')
       .select('pid, email, phone')
-      .or(`email.eq.${email}`)
+      .eq('email', email)
       .maybeSingle();
+
+    if (isMissingTableError(patCheckErr)) {
+      return {
+        ok: false,
+        errorMessage: 'Supabase tables are not initialized yet. Run supabase/schema.sql in your Supabase SQL Editor first.',
+      };
+    }
 
     if (existingPatient) {
       return {
@@ -627,6 +831,7 @@ export async function registerPatientSelf(
     });
 
     if (userInsertErr) {
+      await sb.auth.admin.deleteUser(authData.user.id).catch(() => {});
       return { ok: false, errorMessage: userInsertErr.message };
     }
 
@@ -647,13 +852,15 @@ export async function registerPatientSelf(
     });
 
     if (patInsertErr) {
+      await sb.from('vitalis_users').delete().eq('id', userId);
+      await sb.auth.admin.deleteUser(authData.user.id).catch(() => {});
       return { ok: false, errorMessage: patInsertErr.message };
     }
 
     let token = signSessionToken({ userId, role: 'PATIENT', email });
-    const sbPub = getSupabasePublic();
-    if (sbPub && input.password) {
-      const { data: signInData } = await sbPub.auth.signInWithPassword({
+    if (input.password) {
+      const sbAuth = createSupabaseAuthClient();
+      const { data: signInData } = await sbAuth.auth.signInWithPassword({
         email,
         password: input.password,
       });
@@ -692,7 +899,7 @@ export async function registerPatientSelf(
   }
 
   // Local SQLite mode
-  const db = getSqlite();
+  const db = await getSqlite();
   const existingEmail = db.prepare('SELECT pid, name FROM vitalis_patients WHERE lower(email) = ?').get(email) as
     | { pid: string; name: string }
     | undefined;
@@ -841,11 +1048,9 @@ export async function claimInitialAdmin(input: {
     if (insErr) return { ok: false, error: insErr.message };
 
     let token = signSessionToken({ userId, role: 'ADMIN', email });
-    const sbPub = getSupabasePublic();
-    if (sbPub) {
-      const { data: signInData } = await sbPub.auth.signInWithPassword({ email, password: input.password });
-      if (signInData.session?.access_token) token = signInData.session.access_token;
-    }
+    const sbAuth = createSupabaseAuthClient();
+    const { data: signInData } = await sbAuth.auth.signInWithPassword({ email, password: input.password });
+    if (signInData.session?.access_token) token = signInData.session.access_token;
     await addAuditLog('ADMIN', name, 'ADMIN_CLAIMED', 'Initial administrator account claimed.');
     return {
       ok: true,
@@ -854,7 +1059,7 @@ export async function claimInitialAdmin(input: {
     };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   const dup = db.prepare('SELECT id FROM vitalis_users WHERE lower(email) = ? OR lower(username) = ?').get(email, email);
   if (dup) {
     return { ok: false, error: 'That email is already registered.' };
@@ -907,12 +1112,30 @@ export async function loginWithPassword(
 
   if (isSupabaseConfigured) {
     const sb = getSupabaseAdmin();
-    const { data: userRow } = await sb
+    let { data: userRow, error: findErr } = await sb
       .from('vitalis_users')
       .select('id, auth_uid, username, email, role, name, doc_code, pid, spec, exp, fee, active')
-      .or(`username.ilike.${cleanId},email.ilike.${cleanId}`)
+      .ilike('email', cleanId)
       .limit(1)
       .maybeSingle();
+
+    if (isMissingTableError(findErr)) {
+      return {
+        ok: false,
+        status: 503,
+        error: 'Supabase tables are not initialized yet. Run supabase/schema.sql in your Supabase SQL Editor first.',
+      };
+    }
+
+    if (!userRow) {
+      const byUsername = await sb
+        .from('vitalis_users')
+        .select('id, auth_uid, username, email, role, name, doc_code, pid, spec, exp, fee, active')
+        .ilike('username', cleanId)
+        .limit(1)
+        .maybeSingle();
+      userRow = byUsername.data;
+    }
 
     if (!userRow) {
       await addAuditLog('ANON', cleanId.slice(0, 40) || 'Unknown', 'LOGIN_FAILED', `Unknown account: ${cleanId.slice(0, 40)}`);
@@ -927,12 +1150,8 @@ export async function loginWithPassword(
       return { ok: false, status: 403, error: `These credentials belong to the ${userRow.role} portal, not ${requestedRole}.` };
     }
 
-    const sbPub = getSupabasePublic();
-    if (!sbPub) {
-      return { ok: false, status: 500, error: 'SUPABASE_ANON_KEY must be configured for password login.' };
-    }
-
-    const { data: signInData, error: signInErr } = await sbPub.auth.signInWithPassword({
+    const sbAuth = createSupabaseAuthClient();
+    const { data: signInData, error: signInErr } = await sbAuth.auth.signInWithPassword({
       email: userRow.email,
       password,
     });
@@ -955,7 +1174,7 @@ export async function loginWithPassword(
   }
 
   // Local SQLite mode
-  const db = getSqlite();
+  const db = await getSqlite();
   const row = db
     .prepare('SELECT * FROM vitalis_users WHERE lower(username) = ? OR lower(email) = ? LIMIT 1')
     .get(cleanId, cleanId) as unknown as DbUserRow | undefined;
@@ -1055,7 +1274,7 @@ export async function getPortalBootstrap(user: UserAccount): Promise<PortalBoots
   }
 
   // Local SQLite mode
-  const db = getSqlite();
+  const db = await getSqlite();
   const docsRows = db
     .prepare('SELECT id, username, email, role, name, doc_code, pid, spec, exp, fee, active FROM vitalis_users WHERE role = ?')
     .all('DOCTOR') as unknown as DbUserRow[];
@@ -1149,7 +1368,7 @@ export async function getBookedSlots(docCode: string, date: string): Promise<str
       .eq('status', 'Scheduled');
     return (data || []).map((r) => String(r.slot));
   }
-  const db = getSqlite();
+  const db = await getSqlite();
   const rows = db
     .prepare('SELECT slot FROM vitalis_appointments WHERE doc_code = ? AND appointment_date = ? AND status = ?')
     .all(docCode, date, 'Scheduled') as { slot: string }[];
@@ -1205,7 +1424,7 @@ export async function updateOwnPatientProfile(
     return { ok: true, patient: patient || undefined, user: { ...user, name: nextName } };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   db.prepare(`
     UPDATE vitalis_patients
     SET name = ?, phone = ?, blood_group = ?, emergency_contact = ?, address = ?, medical_history = ?, updated_at = datetime('now')
@@ -1342,7 +1561,7 @@ export async function bookAppointment(
     return { ok: true, status: 201, appointment, invoice };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   try {
     db.prepare(`
       INSERT INTO vitalis_appointments (id, pid, patient_name, doc_code, doctor_name, spec, appointment_date, slot, visit_type, reason, notes, status)
@@ -1405,7 +1624,7 @@ export async function updateAppointmentStatus(
     return { ok: true, status: 200 };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   const apt = db.prepare('SELECT * FROM vitalis_appointments WHERE id = ?').get(aptId) as Record<string, unknown> | undefined;
   if (!apt) return { ok: false, status: 404, error: 'Appointment not found.' };
   if (actor.role === 'PATIENT') {
@@ -1478,7 +1697,7 @@ export async function issuePrescription(
     return { ok: true, status: 201, rx };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   const apt = db.prepare('SELECT * FROM vitalis_appointments WHERE id = ?').get(input.appointmentId) as Record<string, unknown> | undefined;
   if (!apt) return { ok: false, status: 404, error: 'Appointment not found.' };
   if (String(apt.doc_code) !== actor.docCode) return { ok: false, status: 403, error: 'Unauthorized for this appointment.' };
@@ -1550,7 +1769,7 @@ export async function createInvoice(
     return { ok: true, status: 201, invoice: inv };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   db.prepare(`
     INSERT INTO vitalis_invoices (id, appointment_id, pid, patient_name, items_json, total, paid, invoice_date)
     VALUES (?, NULL, ?, ?, ?, ?, 0, ?)
@@ -1585,7 +1804,7 @@ export async function payInvoice(
     return { ok: true, status: 200, receiptNo };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   const inv = db.prepare('SELECT * FROM vitalis_invoices WHERE id = ?').get(invoiceId) as Record<string, unknown> | undefined;
   if (!inv) return { ok: false, status: 404, error: 'Invoice not found.' };
   if (actor.role === 'PATIENT' && String(inv.pid) !== actor.pid) {
@@ -1671,7 +1890,7 @@ export async function createStaffOrDoctorAccount(
     };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   const existing = db.prepare('SELECT id FROM vitalis_users WHERE lower(email) = ? OR lower(username) = ?').get(email, email);
   if (existing) {
     return { ok: false, status: 409, error: 'An account with that email already exists.' };
@@ -1718,7 +1937,7 @@ export async function toggleUserActive(
     return { ok: true, status: 200 };
   }
 
-  const db = getSqlite();
+  const db = await getSqlite();
   const row = db.prepare('SELECT id, name, active FROM vitalis_users WHERE id = ?').get(targetUserId) as
     | { id: string; name: string; active: number }
     | undefined;

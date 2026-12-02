@@ -1,4 +1,5 @@
-import { CalendarPlus, Moon, PhoneCall, Stethoscope, Sun, UserPlus } from 'lucide-react';
+import { useState } from 'react';
+import { CalendarPlus, Check, Copy, Database, Moon, PhoneCall, RefreshCw, Stethoscope, Sun, UserPlus } from 'lucide-react';
 import {
   formatCurrency,
   type PatientRecord,
@@ -7,6 +8,7 @@ import {
   type UserAccount,
   type UserRole,
 } from '../shared/types.ts';
+import { api } from '../lib/api.ts';
 import { ClinicalCanvas } from './ClinicalCanvas.tsx';
 import { PatientRegistrationForm } from './PatientRegistrationForm.tsx';
 
@@ -18,6 +20,7 @@ export function LandingView({
   onOpenSos,
   onRegisterSelf,
   onQuickEnterPortal,
+  onRecheckDatabase,
 }: {
   summary: PublicSummary;
   dark: boolean;
@@ -33,11 +36,76 @@ export function LandingView({
     token?: string;
   }>;
   onQuickEnterPortal: (auth: { token: string; user: UserAccount; patient: PatientRecord }, goToBook: boolean) => void;
+  onRecheckDatabase: () => Promise<void>;
 }) {
-  const { doctors, departments, stats } = summary;
+  const { doctors, departments, stats, supabaseSchemaMissing, supabaseErrorHint } = summary;
+  const [copiedSql, setCopiedSql] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
+
+  const handleCopySql = async () => {
+    try {
+      const { sql } = await api.getSchemaSql();
+      await navigator.clipboard.writeText(sql);
+      setCopiedSql(true);
+      setTimeout(() => setCopiedSql(false), 3000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleRecheck = async () => {
+    setRechecking(true);
+    try {
+      await onRecheckDatabase();
+    } finally {
+      setRechecking(false);
+    }
+  };
 
   return (
     <div className="min-h-screen">
+      {(supabaseSchemaMissing || supabaseErrorHint) && (
+        <div className="border-b border-[#9a5b00]/25 bg-[#fff8eb] px-6 py-3.5 text-sm text-[#101828] dark:border-[#f5bd5c]/25 dark:bg-[#2a1f08] dark:text-[#e8edf6]">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Database className="mt-0.5 h-4 w-4 shrink-0 text-[#9a5b00] dark:text-[#f5bd5c]" />
+              <div>
+                <span className="font-semibold">
+                  {supabaseSchemaMissing
+                    ? 'Supabase connected — run database schema once:'
+                    : 'Supabase connection attention needed:'}
+                </span>{' '}
+                <span className="text-xs text-[#5b6678] dark:text-[#98a3b8]">
+                  {supabaseSchemaMissing
+                    ? 'Copy the SQL migration and execute it in your Supabase Dashboard → SQL Editor, then click Verify.'
+                    : supabaseErrorHint}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              {supabaseSchemaMissing && (
+                <button
+                  type="button"
+                  onClick={handleCopySql}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#dde3ec] bg-white px-3 py-1.5 text-xs font-medium text-[#101828] hover:bg-[#f6f8fb] whitespace-nowrap dark:border-[#26304a] dark:bg-[#121826] dark:text-[#e8edf6]"
+                >
+                  {copiedSql ? <Check className="h-3.5 w-3.5 text-[#0a7a45]" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedSql ? 'Copied SQL' : 'Copy schema SQL'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleRecheck}
+                disabled={rechecking}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#2556e0] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1e46bd] disabled:opacity-60 whitespace-nowrap dark:bg-[#6b93ff] dark:text-[#0b0f17]"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${rechecking ? 'animate-spin' : ''}`} />
+                {rechecking ? 'Checking...' : 'Verify tables'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <header className="sticky top-0 z-20 border-b border-[#dde3ec] bg-white/85 backdrop-blur-md dark:border-[#26304a] dark:bg-[#121826]/85">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-6 py-3.5">
           <a

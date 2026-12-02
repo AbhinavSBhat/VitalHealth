@@ -120,6 +120,10 @@ ALTER TABLE public.vitalis_invoices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.vitalis_audit_logs ENABLE ROW LEVEL SECURITY;
 
 -- Policies for authenticated users via Supabase Auth
+CREATE POLICY "Public read active doctors directory"
+  ON public.vitalis_users FOR SELECT
+  USING (role = 'DOCTOR' AND active = TRUE);
+
 CREATE POLICY "Users read own profile"
   ON public.vitalis_users FOR SELECT
   USING (auth.uid() = auth_uid);

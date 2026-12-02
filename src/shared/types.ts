@@ -106,6 +106,8 @@ export interface PublicSummary {
     dailySlotsCount: number;
   };
   adminClaimed: boolean;
+  supabaseSchemaMissing?: boolean;
+  supabaseErrorHint?: string;
 }
 
 export interface PortalBootstrapData {

@@ -395,6 +395,7 @@ export default function App() {
           onOpenSos={() => setSosOpen(true)}
           onRegisterSelf={handleRegisterSelf}
           onQuickEnterPortal={handleQuickEnterPortal}
+          onRecheckDatabase={refreshPublicSummary}
         />
       )}
 

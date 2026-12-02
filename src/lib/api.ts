@@ -12,6 +12,8 @@ import type {
   UserRole,
 } from '../shared/types.ts';
 
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
 async function requestJson<T>(
   url: string,
   options: RequestInit = {},
@@ -25,17 +27,29 @@ async function requestJson<T>(
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(url, {
+  const targetUrl = url.startsWith('/api') && API_BASE ? `${API_BASE}${url}` : url;
+
+  const res = await fetch(targetUrl, {
     ...options,
     headers,
   });
 
-  const data = await res.json().catch(() => ({}));
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json')
+    ? await res.json().catch(() => ({}))
+    : {};
+
   if (!res.ok) {
-    const errMsg =
+    let errMsg =
       (data as { error?: string; errorMessage?: string }).error ||
       (data as { errorMessage?: string }).errorMessage ||
       `Request failed (${res.status})`;
+
+    if (res.status === 404 && !contentType.includes('application/json')) {
+      errMsg =
+        'Backend API (/api) was not found on this static deployment (404). Deploy the full repository to Netlify (with netlify.toml & Netlify Functions) and add your SUPABASE_* environment variables in Netlify, or use the live app URL.';
+    }
+
     const err = new Error(errMsg) as Error & {
       status?: number;
       errors?: Record<string, string>;
@@ -49,6 +63,8 @@ async function requestJson<T>(
 
 export const api = {
   getPublicSummary: () => requestJson<PublicSummary>('/api/public/summary'),
+
+  getSchemaSql: () => requestJson<{ sql: string }>('/api/supabase/schema-sql'),
 
   getAuthStatus: () => requestJson<{ adminClaimed: boolean }>('/api/auth/status'),
 
